@@ -145,27 +145,42 @@ def attach_handlers(app: Client) -> None:
         download_url = f"{Var.BASE_URL}/dl/{encoded}"
         stream_url = f"{Var.BASE_URL}/stream/{encoded}" if is_video(mime) else None
 
+        # The subtitle part is a bonus on top of the link the user came for, so
+        # anything that goes wrong in it must not cost them the link. On the
+        # 27th a wrong argument in this block left two users staring at the
+        # progress message, so it is fenced off and falls back to the plain
+        # reply.
         subtitle_tracks = []
+        subtitle_links = []
+        subtitle_note = None
         service = getattr(client, "subtitle_service", None)
-        if looks_like_video(name, mime):
-            if service is not None and service.available():
-                try:
-                    subtitle_tracks = await service.tracks(encoded, stored.id)
-                except Exception:  # noqa: BLE001 - never lose the main link over this
-                    logger.exception("Could not look for subtitles in %s", stored.id)
-                    subtitle_tracks = []
+        try:
+            if service is not None and service.available() and looks_like_video(name, mime):
+                subtitle_tracks = await service.tracks(encoded, stored.id)
+                subtitle_links = subtitle_links_for(Var.BASE_URL, encoded, subtitle_tracks)
+                subtitle_note = image_note(subtitle_tracks)
+        except Exception:  # noqa: BLE001 - never lose the main link over subtitles
+            logger.exception("Could not look for subtitles in %s", stored.id)
+            subtitle_tracks, subtitle_links, subtitle_note = [], [], None
 
-        subtitle_links = subtitle_links_for(subtitle_tracks, encoded)
         reply = build_reply(
             name,
             stream_url,
             download_url,
             subtitle_links=subtitle_links,
-            subtitle_note=image_note(subtitle_tracks),
+            subtitle_note=subtitle_note,
         )
-        await status.edit_text(
-            reply, disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML
-        )
+        try:
+            await status.edit_text(
+                reply, disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not send the reply with subtitles for %s", stored.id)
+            await status.edit_text(
+                build_reply(name, stream_url, download_url),
+                disable_web_page_preview=True,
+                parse_mode=enums.ParseMode.HTML,
+            )
         logger.info(
             "Link ready for message %s (%s), %s subtitle link(s)",
             stored.id,
