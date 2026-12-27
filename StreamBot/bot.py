@@ -34,8 +34,7 @@ HELP_TEXT = (
 REPLY_HEAD = "<b>Here You Go!</b>\n\n<b>Your File:</b>\n"
 REPLY_STREAM = "\n\n<b>Streaming Link:</b>\n"
 REPLY_DOWNLOAD = "\n\n<b>Download Link:</b>\n"
-# His wording for this heading, as he asked for it.
-REPLY_SUBTITLES = "\n\n<b>Subtitles Link</b>\n"
+REPLY_SUBTITLES = "\n\n<b>Subtitles Link:</b>\n"
 REPLY_TAIL = (
     "\n\n<b>To Play:</b>\n"
     "In SUBSpeak App &gt; Click \"Add\" &gt; Choose \"Stream Online\" &gt; "
