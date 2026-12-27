@@ -38,7 +38,15 @@ class Var:
     LOG_CHANNEL = _env("LOG_CHANNEL", required=True, cast=int)
 
     # Public https address of this service, used to build every link.
-    BASE_URL = _env("BASE_URL", required=True).rstrip("/")
+    # Koyeb injects KOYEB_PUBLIC_DOMAIN for the running service, so prefer it
+    # over a hand-set BASE_URL: it cannot go stale when the domain changes.
+    _koyeb_domain = _env("KOYEB_PUBLIC_DOMAIN", default=None)
+    if _koyeb_domain:
+        BASE_URL = f"https://{_koyeb_domain}".rstrip("/")
+        BASE_URL_SOURCE = "KOYEB_PUBLIC_DOMAIN"
+    else:
+        BASE_URL = _env("BASE_URL", required=True).rstrip("/")
+        BASE_URL_SOURCE = "BASE_URL"
 
     # Web server
     PORT = _env("PORT", 8080, cast=int)

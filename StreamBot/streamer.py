@@ -140,6 +140,10 @@ class ByteStreamer:
 
         while sent < limit:
             take = min(chunk_size, limit - sent)
+            # Telegram requires the limit to be a multiple of 4096 bytes.
+            take = (take // 4096) * 4096
+            if take < 4096:
+                take = 4096
             result = await session.invoke(
                 raw.functions.upload.GetFile(
                     location=location, offset=offset, limit=take

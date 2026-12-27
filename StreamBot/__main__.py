@@ -32,7 +32,7 @@ def build_app(client: Client) -> web.Application:
 
 
 async def main() -> None:
-    logger.info("Starting SubSpeak stream bot against %s", Var.BASE_URL)
+    logger.info("Starting SubSpeak stream bot against %s (from %s)", Var.BASE_URL, Var.BASE_URL_SOURCE)
 
     client = Client(
         name=Var.SESSION_NAME,
