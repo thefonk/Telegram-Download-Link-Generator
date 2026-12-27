@@ -72,6 +72,12 @@ async def _serve(request: web.Request, require_video: bool):
         "Content-Disposition": f'inline; filename="{file_name}"',
     }
 
+    # Our own extraction process reads the file back through this route. It
+    # asks for one long range and stops at the first connection close, so a
+    # capped range would hand it a truncated file. Local callers get the whole
+    # range; everyone else keeps the cap.
+    local_caller = request.remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
     start, end = 0, file_size - 1
     status = 200
     range_header = request.headers.get("Range")
@@ -82,7 +88,7 @@ async def _serve(request: web.Request, require_video: bool):
                 headers={"Content-Range": f"bytes */{file_size}"}
             )
         start, end = parsed
-        if end - start + 1 > Var.MAX_RANGE_BYTES:
+        if not local_caller and end - start + 1 > Var.MAX_RANGE_BYTES:
             end = start + Var.MAX_RANGE_BYTES - 1
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
         headers["Content-Length"] = str(end - start + 1)
