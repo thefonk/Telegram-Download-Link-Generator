@@ -44,6 +44,7 @@ class ByteStreamer:
     def __init__(self, client: Client):
         self.client = client
         self.cached_file_ids: dict[int, FileId] = {}
+        self._block_cache: dict[tuple[int, int], bytes] = {}
         self.clean_timer = 30 * 60
 
     async def get_file_properties(self, message_id: int) -> FileId:
@@ -159,6 +160,64 @@ class ByteStreamer:
             if len(data) < chunk_size:
                 break
 
+
+
+    # ---- block cache -------------------------------------------------------
+    # Sequential players ask for the same bytes over and over in small ranges.
+    # Keep the last few MiB of each file in RAM so those requests cost a dict
+    # lookup instead of a Telegram round trip plus an AES pass.
+    BLOCK_CACHE_BYTES = 8 * 1024 * 1024
+
+    def _cache_get(self, message_id: int, offset: int, size: int):
+        block = self._block_cache.get((message_id, offset))
+        if block is not None and len(block) >= size:
+            return block[:size]
+        return None
+
+    def _cache_put(self, message_id: int, offset: int, block: bytes) -> None:
+        key = (message_id, offset)
+        self._block_cache.pop(key, None)
+        self._block_cache[key] = block
+        total = sum(len(b) for b in self._block_cache.values())
+        while total > self.BLOCK_CACHE_BYTES and len(self._block_cache) > 1:
+            old_key, old_block = next(iter(self._block_cache.items()))
+            del self._block_cache[old_key]
+            total -= len(old_block)
+
+    @staticmethod
+    def read_size_for(length: int) -> int:
+        """Largest power of two <= 1 MiB that covers `length` (min 64 KiB).
+
+        Telegram accepts any power of two up to 1 MiB as the limit, provided
+        the offset is a multiple of it. Matching the read to the request keeps
+        a 64 KB range from decrypting a whole MiB.
+        """
+        size = 64 * 1024
+        while size < length and size < Var.CHUNK_SIZE:
+            size *= 2
+        return min(size, Var.CHUNK_SIZE)
+
+    async def read_block(self, file_id: FileId, offset: int, size: int) -> bytes:
+        """Return `size` bytes at an aligned `offset`, from cache if possible."""
+        message_id = self._cache_key(file_id)
+        cached = self._cache_get(message_id, offset, size)
+        if cached is not None:
+            return cached
+        session = await self.generate_media_session(self.client, file_id)
+        location = await self.get_location(file_id)
+        result = await session.invoke(
+            raw.functions.upload.GetFile(
+                location=location, offset=offset, limit=size
+            )
+        )
+        data = getattr(result, "bytes", b"") or b""
+        if data:
+            self._cache_put(message_id, offset, data)
+        return data
+
+    @staticmethod
+    def _cache_key(file_id: FileId) -> int:
+        return int(getattr(file_id, "media_id", 0) or id(file_id))
 
 async def wait_for_client(client: Client, timeout: float = 30) -> None:
     """Give Pyrogram a moment to finish connecting before a stream starts."""

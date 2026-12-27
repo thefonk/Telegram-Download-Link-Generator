@@ -64,7 +64,8 @@ async def _serve(request: web.Request, require_video: bool):
     headers = {
         "Content-Type": mime,
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-cache, no-store, must-revalidate",
+        # The bytes behind a link never change, so let the player keep them.
+        "Cache-Control": "private, max-age=86400, immutable",
         "Content-Disposition": f'inline; filename="{file_name}"',
     }
 
@@ -89,39 +90,54 @@ async def _serve(request: web.Request, require_video: bool):
     response = web.StreamResponse(status=status, headers=headers)
     await response.prepare(request)
 
-    # Telegram only serves from an offset that is a multiple of the chunk it
-    # is asked for, so start at the 1 MiB boundary below `start` and drop the
-    # bytes before it.
-    aligned = (start // Var.CHUNK_SIZE) * Var.CHUNK_SIZE
+    length = end - start + 1
+    # Read aligned blocks that match the request: a 64 KB range reads 64 KB
+    # instead of a whole MiB, and the block cache serves repeats from RAM.
+    block_size = ByteStreamer.read_size_for(length)
+    aligned = (start // block_size) * block_size
     skip = start - aligned
     position = aligned
-    remaining = end - start + 1
+    remaining = length
+    needed = skip + length
+    produced = 0
     sent = 0
     first = True
+    pending = None
     try:
-        while remaining > 0:
-            produced = False
-            async for chunk in streamer.stream(file_id, position, remaining + skip):
-                produced = True
-                position += len(chunk)
-                if first:
-                    first = False
-                    chunk = chunk[skip:]
-                    if not chunk:
-                        continue
-                if len(chunk) > remaining:
-                    chunk = chunk[:remaining]
-                await response.write(chunk)
-                remaining -= len(chunk)
-                sent += len(chunk)
-                if remaining <= 0:
-                    break
-            if not produced:
+        while produced < needed:
+            if pending is not None:
+                data = await pending
+                pending = None
+            else:
+                data = await streamer.read_block(file_id, position, block_size)
+            if not data:
                 logger.warning("Telegram returned no more bytes for %s", message_id)
                 break
+            position += len(data)
+            produced += len(data)
+            # Start the next block now so Telegram works while we write.
+            if produced < needed:
+                pending = asyncio.ensure_future(
+                    streamer.read_block(file_id, position, block_size)
+                )
+            chunk = data
+            if first:
+                first = False
+                if skip:
+                    chunk = chunk[skip:]
+            if len(chunk) > remaining:
+                chunk = chunk[:remaining]
+            if not chunk:
+                continue
+            await response.write(memoryview(chunk))
+            remaining -= len(chunk)
+            sent += len(chunk)
     except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
         logger.info("Client disconnected during %s", message_id)
         return response
+    finally:
+        if pending is not None:
+            pending.cancel()
 
     logger.info("Served %s bytes for message %s", sent, message_id)
     return response

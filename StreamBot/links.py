@@ -125,11 +125,27 @@ def human_size(size: int) -> str:
     return f"{value:.1f} TB"
 
 
+# Message metadata is immutable once posted, so keep it briefly instead of
+# paying an MTProto round trip on every range request.
+_MESSAGE_CACHE: dict[int, tuple[float, Message]] = {}
+MESSAGE_CACHE_TTL = 300.0
+
+
 async def get_media_message(client, message_id: int) -> Message:
     """Fetch the stored message from the log channel and check link expiry."""
-    message = await client.get_messages(chat_id=Var.LOG_CHANNEL, message_ids=message_id)
+    import time as _time
+
+    hit = _MESSAGE_CACHE.get(message_id)
+    if hit is not None and (_time.monotonic() - hit[0]) < MESSAGE_CACHE_TTL:
+        message = hit[1]
+    else:
+        message = await client.get_messages(chat_id=Var.LOG_CHANNEL, message_ids=message_id)
     if message is None or message.empty or media_of(message) is None:
         raise FileNotFoundError(f"Message {message_id} not found in log channel")
+
+    _MESSAGE_CACHE[message_id] = (_time.monotonic(), message)
+    while len(_MESSAGE_CACHE) > 256:
+        _MESSAGE_CACHE.pop(next(iter(_MESSAGE_CACHE)))
 
     if Var.LINK_EXPIRY_SECONDS > 0 and isinstance(message.date, datetime.datetime):
         posted = message.date.replace(tzinfo=datetime.timezone.utc)
