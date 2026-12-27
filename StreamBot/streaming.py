@@ -89,18 +89,29 @@ async def _serve(request: web.Request, require_video: bool):
     response = web.StreamResponse(status=status, headers=headers)
     await response.prepare(request)
 
+    # Telegram only serves from an offset that is a multiple of the chunk it
+    # is asked for, so start at the 1 MiB boundary below `start` and drop the
+    # bytes before it.
+    aligned = (start // Var.CHUNK_SIZE) * Var.CHUNK_SIZE
+    skip = start - aligned
+    position = aligned
     remaining = end - start + 1
-    offset = start
     sent = 0
+    first = True
     try:
         while remaining > 0:
             produced = False
-            async for chunk in streamer.stream(file_id, offset, remaining):
+            async for chunk in streamer.stream(file_id, position, remaining + skip):
                 produced = True
+                position += len(chunk)
+                if first:
+                    first = False
+                    chunk = chunk[skip:]
+                    if not chunk:
+                        continue
                 if len(chunk) > remaining:
                     chunk = chunk[:remaining]
                 await response.write(chunk)
-                offset += len(chunk)
                 remaining -= len(chunk)
                 sent += len(chunk)
                 if remaining <= 0:

@@ -132,21 +132,22 @@ class ByteStreamer:
     async def stream(
         self, file_id: FileId, offset: int, limit: int
     ) -> AsyncGenerator[bytes, None]:
-        """Yield up to `limit` bytes starting at `offset`."""
+        """Yield up to `limit` bytes starting at an aligned `offset`.
+
+        Telegram's upload.getFile rejects a call unless the offset is a
+        multiple of the limit, and the limit is a power of two up to 1 MiB.
+        So the offset must already be 1 MiB aligned (the caller aligns it and
+        skips the leading bytes), and every chunk here asks for a full MiB.
+        """
         session = await self.generate_media_session(self.client, file_id)
         location = await self.get_location(file_id)
         chunk_size = Var.CHUNK_SIZE
         sent = 0
 
         while sent < limit:
-            take = min(chunk_size, limit - sent)
-            # Telegram requires the limit to be a multiple of 4096 bytes.
-            take = (take // 4096) * 4096
-            if take < 4096:
-                take = 4096
             result = await session.invoke(
                 raw.functions.upload.GetFile(
-                    location=location, offset=offset, limit=take
+                    location=location, offset=offset, limit=chunk_size
                 )
             )
             data = getattr(result, "bytes", b"")
@@ -155,6 +156,8 @@ class ByteStreamer:
             yield data
             sent += len(data)
             offset += len(data)
+            if len(data) < chunk_size:
+                break
 
 
 async def wait_for_client(client: Client, timeout: float = 30) -> None:
