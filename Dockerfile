@@ -6,6 +6,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# ffmpeg reads the subtitle tracks out of a video container and writes SRT.
+# Only the demuxers and subtitle decoders are used at runtime; no video is
+# ever decoded, so this stays cheap on a 0.1 vCPU instance.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd -r appuser && useradd --no-log-init -r -g appuser appuser
 
 COPY requirements.txt .

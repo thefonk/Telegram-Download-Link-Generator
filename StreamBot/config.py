@@ -65,3 +65,17 @@ class Var:
 
     # 1 MiB is what Telegram serves per GetFile call.
     CHUNK_SIZE = 1024 * 1024
+
+    # Binaries used to read subtitle tracks out of a video container.
+    FFMPEG_BIN = _env("FFMPEG_BIN", "ffmpeg")
+    FFPROBE_BIN = _env("FFPROBE_BIN", "ffprobe")
+
+    # How long one subtitle extraction may run before it is killed. Reading a
+    # large file back out of Telegram on the free instance is slow but steady.
+    SUBS_TIMEOUT_SECONDS = _env("SUBS_TIMEOUT_SECONDS", 900, cast=int)
+
+    # Warm the subtitle cache in the background, but only once the video
+    # traffic has been quiet for a while: extraction and streaming share the
+    # same tenth of a CPU.
+    SUBS_PREFETCH = _env("SUBS_PREFETCH", True, cast=bool)
+    SUBS_PREFETCH_IDLE = _env("SUBS_PREFETCH_IDLE_SECONDS", 45, cast=int)

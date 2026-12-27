@@ -9,7 +9,8 @@ from pyrogram import Client
 from .bot import attach_handlers
 from .config import Var
 from .streamer import ByteStreamer
-from .streaming import download_route, health_route, stream_route
+from .streaming import download_route, health_route, stream_route, subtitle_route
+from .subtitles import Activity, SubtitleService
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,8 +25,11 @@ def build_app(client: Client) -> web.Application:
     app = web.Application()
     app["client"] = client
     app["streamer"] = ByteStreamer(client)
+    app["activity"] = client.subtitle_service.activity
+    app["subtitles"] = client.subtitle_service
     app.router.add_get("/stream/{encoded_id_str}", stream_route)
     app.router.add_get("/dl/{encoded_id_str}", download_route)
+    app.router.add_get("/subs/{encoded_id_str}/{index}", subtitle_route)
     app.router.add_get("/health", health_route)
     app.router.add_get("/", health_route)
     return app
@@ -48,9 +52,17 @@ async def main() -> None:
     client.me = me
     logger.info("Bot online as @%s", me.username)
 
+    # The service reads video back through this same web server, so it shares
+    # the activity clock the routes touch: background extraction waits for a
+    # quiet moment instead of competing with someone's playback.
+    client.subtitle_service = SubtitleService(Activity())
+
     attach_handlers(client)
 
     app = build_app(client)
+    if not client.subtitle_service.available():
+        logger.warning("ffmpeg/ffprobe not found: subtitle links will be unavailable")
+
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, Var.BIND_ADDRESS, Var.PORT)

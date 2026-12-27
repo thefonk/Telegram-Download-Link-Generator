@@ -8,6 +8,7 @@ from pyrogram.types import Message
 
 from .config import Var
 from .links import encode_id, file_attr, is_video
+from .subtitles import image_note, looks_like_video, subtitle_links as subtitle_links_for
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ HELP_TEXT = (
 REPLY_HEAD = "<b>Here You Go!</b>\n\n<b>Your File:</b>\n"
 REPLY_STREAM = "\n\n<b>Streaming Link:</b>\n"
 REPLY_DOWNLOAD = "\n\n<b>Download Link:</b>\n"
+# His wording for this heading, as he asked for it.
+REPLY_SUBTITLES = "\n\n<b>Subtitles Link</b>\n"
 REPLY_TAIL = (
     "\n\n<b>To Play:</b>\n"
     "In SUBSpeak App &gt; Click \"Add\" &gt; Choose \"Stream Online\" &gt; "
@@ -68,18 +71,37 @@ def _fit_name(name: str, budget: int) -> str:
     return _escape(trimmed)
 
 
-def build_reply(name: str, stream_url, download_url: str) -> str:
+def _subtitles_block(subtitle_links) -> str:
+    """One line per text track, under his heading. Empty when there are none."""
+    if not subtitle_links:
+        return ""
+    lines = []
+    for label, url in subtitle_links:
+        if len(subtitle_links) == 1 and label in ("", "Subtitles"):
+            lines.append(_escape(url))
+        else:
+            lines.append(f"{_escape(label)}: {_escape(url)}")
+    return REPLY_SUBTITLES + "\n".join(lines)
+
+
+def build_reply(name: str, stream_url, download_url: str, subtitle_links=None, subtitle_note=None) -> str:
     """Build the HTML reply, keeping the whole message inside the limit."""
     stream_block = REPLY_STREAM + _escape(stream_url) if stream_url else ""
+    subtitles_block = _subtitles_block(subtitle_links)
+    note_block = f"\n\n<i>{_escape(subtitle_note)}</i>" if subtitle_note else ""
     fixed = len(REPLY_HEAD) + len(stream_block) + len(REPLY_DOWNLOAD) + len(REPLY_TAIL)
-    fixed += len(_escape(download_url))
+    fixed += len(_escape(download_url)) + len(subtitles_block) + len(note_block)
     budget = max(32, MESSAGE_BUDGET - fixed)
     parts = [REPLY_HEAD, _fit_name(name, budget)]
     if stream_block:
         parts.append(stream_block)
     parts.append(REPLY_DOWNLOAD)
     parts.append(_escape(download_url))
+    if subtitles_block:
+        parts.append(subtitles_block)
     parts.append(REPLY_TAIL)
+    if note_block:
+        parts.append(note_block)
     text = "".join(parts)
     if len(text) > MAX_MESSAGE_CHARS:  # last resort, should not happen
         text = text[: MAX_MESSAGE_CHARS - 1] + "…"
@@ -124,8 +146,32 @@ def attach_handlers(app: Client) -> None:
         download_url = f"{Var.BASE_URL}/dl/{encoded}"
         stream_url = f"{Var.BASE_URL}/stream/{encoded}" if is_video(mime) else None
 
-        reply = build_reply(name, stream_url, download_url)
+        subtitle_tracks = []
+        service = getattr(client, "subtitle_service", None)
+        if looks_like_video(name, mime):
+            if service is not None and service.available():
+                try:
+                    subtitle_tracks = await service.tracks(encoded, stored.id)
+                except Exception:  # noqa: BLE001 - never lose the main link over this
+                    logger.exception("Could not look for subtitles in %s", stored.id)
+                    subtitle_tracks = []
+
+        subtitle_links = subtitle_links_for(subtitle_tracks, encoded)
+        reply = build_reply(
+            name,
+            stream_url,
+            download_url,
+            subtitle_links=subtitle_links,
+            subtitle_note=image_note(subtitle_tracks),
+        )
         await status.edit_text(
             reply, disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML
         )
-        logger.info("Link ready for message %s (%s)", stored.id, mime)
+        logger.info(
+            "Link ready for message %s (%s), %s subtitle link(s)",
+            stored.id,
+            mime,
+            len(subtitle_links),
+        )
+        if subtitle_tracks and service is not None:
+            service.prefetch(encoded, stored.id, subtitle_tracks)

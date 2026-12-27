@@ -6,7 +6,7 @@ import logging
 from aiohttp import web
 
 from .config import Var
-from .links import decode_id, file_attr, get_media_message, is_video
+from .links import decode_id, encode_id, file_attr, get_media_message, is_video
 from .streamer import ByteStreamer
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,9 @@ def _parse_range(header: str, size: int):
 async def _serve(request: web.Request, require_video: bool):
     client = request.app["client"]
     streamer: ByteStreamer = request.app["streamer"]
+    activity = request.app.get("activity")
+    if activity is not None:
+        activity.touch()
 
     message_id = decode_id(request.match_info["encoded_id_str"])
     if message_id is None:
@@ -143,6 +146,73 @@ async def _serve(request: web.Request, require_video: bool):
     return response
 
 
+async def subtitle_route(request: web.Request):
+    """Serve one embedded subtitle track as plain SRT text.
+
+    The link is /subs/{video id}/{stream index}. Nothing about it depends on
+    process memory, so it still works after a restart: the track is simply
+    extracted again the first time it is asked for.
+    """
+    client = request.app["client"]
+    service = request.app["subtitles"]
+
+    encoded = request.match_info["encoded_id_str"]
+    message_id = decode_id(encoded)
+    if message_id is None:
+        raise web.HTTPBadRequest(text="Invalid link")
+    try:
+        index = int(request.match_info["index"])
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest(text="Invalid subtitle track")
+
+    try:
+        message = await get_media_message(client, message_id)
+    except FileNotFoundError:
+        raise web.HTTPNotFound(text="File not found")
+    except PermissionError:
+        raise web.HTTPGone(text="Link expired")
+
+    _, file_name, _, _ = file_attr(message)
+    try:
+        tracks = await service.tracks(encoded, message_id)
+    except Exception:  # noqa: BLE001 - report a readable reason, not a traceback
+        logger.exception("Could not read the tracks of message %s", message_id)
+        raise web.HTTPBadGateway(text="Could not read this file's subtitle tracks")
+
+    track = next((item for item in tracks if item.index == index), None)
+    if track is None:
+        raise web.HTTPNotFound(text="No subtitle track with that number in this file")
+    if not track.text:
+        raise web.HTTPUnsupportedMediaType(
+            text="This subtitle track is image based, so there is no text to extract"
+        )
+
+    try:
+        data = await service.srt(encoded, message_id, index)
+    except RuntimeError as error:
+        logger.warning("Subtitle extraction failed for %s/%s: %s", message_id, index, error)
+        raise web.HTTPBadGateway(text=f"Could not extract the subtitles: {error}")
+    except Exception:  # noqa: BLE001
+        logger.exception("Subtitle extraction failed for %s/%s", message_id, index)
+        raise web.HTTPBadGateway(text="Could not extract the subtitles")
+
+    stem = (file_name or "subtitles").rsplit(".", 1)[0] or "subtitles"
+    stem = "".join(ch for ch in stem if ch not in '\\"/\r\n\t')[:80] or "subtitles"
+    suffix = f".{track.language.lower()}" if track.language else ""
+    filename = f"{stem}{suffix}.srt"
+
+    return web.Response(
+        body=data,
+        headers={
+            "Content-Type": "application/x-subrip",
+            "Content-Length": str(len(data)),
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, max-age=86400",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
 async def stream_route(request: web.Request):
     return await _serve(request, require_video=True)
 
@@ -153,10 +223,12 @@ async def download_route(request: web.Request):
 
 async def health_route(request: web.Request):
     client = request.app["client"]
+    service = request.app.get("subtitles")
     return web.json_response(
         {
             "ok": True,
             "telegram_connected": bool(getattr(client, "is_connected", False)),
             "bot": getattr(getattr(client, "me", None), "username", None),
+            "subtitles": bool(service is not None and service.available()),
         }
     )
